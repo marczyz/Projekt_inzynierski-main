@@ -1,475 +1,300 @@
-"""
-Aplikacja: ocena ryzyka bankructwa firmy na podstawie własnego modelu ML.
-
-Uruchomienie (w folderze z plikami):
-    python -m pip install -r requirements.txt
-    python -m streamlit run app.py
-"""
-import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from plotly.subplots import make_subplots
 
 import core_logic as cl
-from core_logic import EXAMPLE_KINDS, FEATURES, INDICATORS, MAX_MISSING, RAW, RAW_KEYS, RAW_LABELS
+from core_logic import (EXAMPLE_KINDS, FEATURES, HORIZON_KEYS, HORIZONS, INDICATORS, MAX_MISSING,
+                        RAW_KEYS, RAW_LABELS, UNIT_FACTORS, ZONE_COLORS, ZONE_NAMES)
 
-st.set_page_config(page_title="Ryzyko bankructwa firmy", page_icon="📉", layout="wide")
+st.set_page_config(page_title="Ryzyko bankructwa", page_icon=str(Path(__file__).resolve().parent / "assets" / "favicon.png"), layout="centered", initial_sidebar_state="collapsed")
 
-APP_DIR = Path(__file__).resolve().parent      # folder, w którym leży app.py
-MODEL_PATH = Path(os.environ.get("MODEL_PATH", APP_DIR / "model_10.joblib"))
-TEST_CSV = APP_DIR / "dane_testowe.csv"
+APP_DIR = Path(__file__).resolve().parent
+H_NAME = {k: v["label"] for k, v in HORIZONS.items()}
+UNIT_STEP = {"tys. zł": 100.0, "mln zł": 0.1, "zł": 100000.0}
+SOFT = ["#d3efe0", "#f7e8bd", "#f5cdcd", "#e6b0b0"] 
+INK, MUTED, LINE = "#0f1f33", "#64748b", "#e3e8ef"
 
-C_HIST, C_NOCHANGE, C_DAMPED, C_TREND = "#1f3a5f", "#8a8f98", "#2f80ed", "#e67e22"
-C_RED, C_GREEN = "#d64545", "#2e9e5b"
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+html, body, .stApp, .stApp p, .stApp label, .stApp li, .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp button, .stApp input, .stApp textarea,
+.stApp [data-testid="stMarkdownContainer"], .stApp [data-testid="stMetricValue"], .stApp [data-baseweb="tab"], .stApp summary p
+{ font-family: 'Inter','Segoe UI',system-ui,-apple-system,sans-serif; }
+.stApp [data-testid="stIconMaterial"], .stApp [class*="material-symbols"], .stApp span[translate="no"] { font-family: 'Material Symbols Rounded' !important; }
+header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stSidebar"],
+[data-testid="collapsedControl"], [data-testid="stSidebarCollapsedControl"], footer, #MainMenu { display: none !important; }
+.block-container { max-width: 1040px; padding: 1.6rem 1.2rem 4rem; }
+h1, h2, h3, h4 { letter-spacing: -0.01em; color: #0f1f33; }
+
+/* nagłówek strony (pełna szerokość): pasek nawigacji + sekcja tytułowa */
+.block-container, [data-testid="stMainBlockContainer"] { padding-top: 0 !important; }
+[data-testid="stMain"] > div:first-child, [data-testid="stAppViewContainer"] { padding-top: 0 !important; }
+.site { position: relative; width: 100vw; left: 50%; margin: -1rem 0 1.2rem -50vw; }
+.site .in { max-width: 1040px; margin: 0 auto; padding: 0 1.2rem; }
+.site .nav { background: #fff; border-bottom: 1px solid #e3e8ef; }
+.site .nav .in { height: 60px; display: flex; align-items: center; justify-content: space-between; }
+.site .logo { font-size: 1.12rem; font-weight: 700; letter-spacing: -0.015em; color: #0f1f33; }
+.site .logo span { color: #2f6db5; }
+.site .links { display: flex; gap: 28px; height: 100%; }
+.site .links div { display: flex; align-items: center; font-size: .88rem; font-weight: 500; color: #64748b; height: 100%; box-sizing: border-box; }
+.site .links div.on { color: #1f3a5f; font-weight: 600; border-bottom: 3px solid #1f3a5f; padding-top: 3px; }
+.site .hero { background: linear-gradient(180deg, #14304f 0%, #1f3a5f 100%); color: #fff; }
+.site .hero .in { padding-top: 46px; padding-bottom: 40px; }
+.site .eyebrow { font-size: .74rem; letter-spacing: .14em; text-transform: uppercase; color: #8fb0d6; font-weight: 600; }
+.site h1.ttl { font-size: 2.35rem; line-height: 1.15; font-weight: 700; letter-spacing: -0.025em; color: #fff !important; margin: 10px 0 12px; padding: 0; }
+.site .lead { max-width: 640px; font-size: 1.02rem; line-height: 1.6; color: #c3d3e6; margin: 0; }
+.site .stats { display: flex; gap: 44px; margin-top: 28px; padding-top: 22px; border-top: 1px solid rgba(255,255,255,.16); }
+.site .stat .n { font-size: 1.5rem; font-weight: 700; color: #fff; line-height: 1.1; }
+.site .stat .l { font-size: .78rem; color: #8fb0d6; margin-top: 4px; }
+@media (max-width: 700px) { .site .links { display: none; } .site h1.ttl { font-size: 1.7rem; } .site .hero .in { padding-top: 32px; padding-bottom: 28px; } .site .stats { gap: 22px; flex-wrap: wrap; } }
+
+/* sekcje */
+.sec { font-size: 1.05rem; font-weight: 700; color: #0f1f33; margin: 1.7rem 0 .55rem; }
+.sub { color: #64748b; font-size: .9rem; margin: -.35rem 0 .8rem; }
+
+/* karty wyniku */
+.rcard { background: #fff; border: 1px solid #e3e8ef; border-radius: 16px; padding: 18px 20px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04); height: 100%; }
+.rcard .h { font-size: .74rem; letter-spacing: .09em; text-transform: uppercase; color: #64748b; font-weight: 600; }
+.rcard .z { font-size: 1.25rem; font-weight: 700; margin-top: 6px; }
+.rcard .p { font-size: 2.7rem; font-weight: 700; line-height: 1.05; color: #0f1f33; margin: .1rem 0 .2rem; }
+.rcard .f { font-size: .8rem; color: #475569; line-height: 1.4; margin-top: 4px; }
+.zbar { position: relative; display: flex; height: 10px; border-radius: 6px; margin: 20px 0 6px; }
+.zbar > div { flex: 1; }
+.zbar > div:first-child { border-radius: 6px 0 0 6px; } .zbar > div:nth-child(4) { border-radius: 0 6px 6px 0; }
+.zmark { position: absolute; top: -7px; width: 4px; height: 24px; background: #0f1f33; border-radius: 2px; transform: translateX(-50%); box-shadow: 0 0 0 2px #fff; }
+.zticks { position: relative; height: 16px; font-size: .68rem; color: #94a3b8; margin-bottom: 8px; }
+.zticks span { position: absolute; transform: translateX(-50%); }
+
+/* komunikat nagłówkowy */
+.banner { border-radius: 14px; padding: 14px 18px; font-size: .97rem; line-height: 1.45; border: 1px solid; margin: .3rem 0 1.1rem; }
+.banner b { font-weight: 700; }
+
+/* małe elementy */
+.pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .75rem; font-weight: 600; }
+.drv { font-size: .92rem; line-height: 1.5; padding: 8px 0; border-bottom: 1px solid #eef1f5; }
+.drv:last-child { border-bottom: 0; }
+.drv .n { font-weight: 600; } .drv .m { color: #64748b; font-size: .82rem; }
+.drv .d { float: right; font-weight: 700; }
+div[data-testid="stMetric"] { background: #fff; border: 1px solid #e3e8ef; border-radius: 14px; padding: 12px 16px; }
+div[data-testid="stMetricLabel"] p { color: #64748b; font-size: .8rem; }
+div[data-testid="stExpander"] { background: #fff; border: 1px solid #e3e8ef; border-radius: 14px; }
+div[data-testid="stExpander"] summary { font-weight: 600; }
+div[data-baseweb="select"] > div, div[data-baseweb="input"] > div, div[data-baseweb="base-input"] { border-radius: 10px !important; }
+.stButton > button, .stDownloadButton > button { border-radius: 10px; font-weight: 600; border: 1px solid #cfd7e3; }
+.stDownloadButton > button:hover, .stButton > button:hover { border-color: #1f3a5f; color: #1f3a5f; }
+[data-testid="stDataFrame"], [data-testid="stDataEditor"] { border-radius: 12px; overflow: hidden; }
+hr { margin: 1.4rem 0; border-color: #e3e8ef; }
+</style>
+""", unsafe_allow_html=True)
+
+@st.cache_resource(show_spinner="Ładowanie modeli…")
+def load_models() -> dict:
+    return cl.load_all()
 
 
-# ----------------------------------------------------------------------------
-# Pomocnicze
-# ----------------------------------------------------------------------------
-@st.cache_resource(show_spinner="Ładowanie modelu…")
-def load_model(path: str) -> dict:
-    return cl.load_bundle(path)
-
-
-@st.cache_data(show_spinner="Liczenie predykcji na danych testowych…")
-def load_scored(csv_path: str, model_path: str) -> pd.DataFrame:
-    df = pd.read_csv(csv_path)
-    df["p"] = cl.predict_proba(load_model(model_path), df[FEATURES])
-    return df
+def fmt_p(p):
+    """Prawdopodobieństwo jako tekst; poniżej 1% „<1%” (tyle wynosi rozdzielczość kalibracji)."""
+    if p is None or pd.isna(p):
+        return "–"
+    if p < 0.01:
+        return "<1%"
+    return f"{p * 100:.1f}%" if p < 0.10 else f"{p * 100:.0f}%"
 
 
 def pct(x, d=1):
     return "–" if x is None or pd.isna(x) else f"{x * 100:.{d}f}%"
 
 
-def gauge(p, low, high):
-    _, color = cl.risk_label(p, low, high)
-    fig = go.Figure(go.Indicator(
-        mode="gauge+number", value=p * 100,
-        number={"suffix": " %", "valueformat": ".1f"},
-        gauge={"axis": {"range": [0, 100]}, "bar": {"color": color},
-               "steps": [{"range": [0, low * 100], "color": "#e3f4ea"},
-                         {"range": [low * 100, high * 100], "color": "#fbf0d6"},
-                         {"range": [high * 100, 100], "color": "#f9dcdc"}]}))
-    fig.update_layout(height=260, margin=dict(l=20, r=20, t=20, b=10))
+def fmt_cut(c):
+    return f"{c * 100:.1f}%" if c < 0.10 else f"{c * 100:.0f}%"
+
+
+def section(title, sub=None):
+    st.markdown(f"<div class='sec'>{title}</div>" + (f"<div class='sub'>{sub}</div>" if sub else ""), unsafe_allow_html=True)
+
+
+def zone_bar_html(p, cuts):
+    """Pasek 4 stref (wspólna skala 0–4) z markerem wyniku i progami modelu pod granicami."""
+    pos = float(np.interp(p, [0] + list(cuts) + [1], [0, 1, 2, 3, 4])) / 4 * 100
+    segs = "".join(f"<div style='background:{c}'></div>" for c in SOFT)
+    ticks = "".join(f"<span style='left:{(i + 1) * 25}%'>{fmt_cut(c)}</span>" for i, c in enumerate(cuts))
+    return f"<div class='zbar'>{segs}<div class='zmark' style='left:{pos:.1f}%'></div></div><div class='zticks'>{ticks}</div>"
+
+
+def result_card(bundle, k, p):
+    label, color = cl.risk_label(p, bundle)
+    z = cl.zone_stats(bundle, label)
+    note = ""
+    if z["n"]:
+        rate = pct(z["rate"], 0 if z["rate"] >= 0.1 else 1)
+        note = f"W teście wśród firm w tej strefie zbankrutowało <b>{rate}</b> ({z['bankrupt']} z {z['n']})."
+    return (f"<div class='rcard'><div class='h'>Horyzont {H_NAME[k]}</div>"
+            f"<div class='z' style='color:{color}'>{label}</div><div class='p'>{fmt_p(p)}</div>"
+            f"{zone_bar_html(p, bundle['cuts'])}<div class='f'>{note}</div></div>")
+
+
+def render_result(bundles, probs: dict):
+    """Komunikat + 3 karty (po jednej na horyzont)."""
+    zi = {k: cl.zone_index(probs[k], bundles[k]["cuts"]) for k in HORIZON_KEYS}
+    n_alarm, top = sum(i >= 2 for i in zi.values()), max(zi.values())
+    if n_alarm == 3:
+        msg, bg, bd = f"<b>Silny sygnał ostrzegawczy.</b> Wszystkie 3 modele wskazują strefę WYSOKIE lub wyższą (najwyższa: {ZONE_NAMES[top]}).", "#fdecec", "#f3c0c0"
+    elif n_alarm:
+        msg, bg, bd = f"<b>Sygnał ostrzegawczy.</b> {n_alarm} z 3 modeli wskazuje strefę WYSOKIE lub wyższą (najwyższa: {ZONE_NAMES[top]}).", "#fff4e0", "#f1d9a6"
+    elif top == 1:
+        msg, bg, bd = "<b>Bez alarmu, ale ryzyko podwyższone</b> w co najmniej jednym horyzoncie – warto obserwować płynność i zadłużenie.", "#fbf6e3", "#eadfae"
+    else:
+        msg, bg, bd = "<b>Brak sygnału zagrożenia.</b> Żaden z 3 modeli nie wskazuje strefy powyżej NISKIEJ.", "#e9f7ef", "#bfe3cd"
+    st.markdown(f"<div class='banner' style='background:{bg};border-color:{bd}'>{msg}</div>", unsafe_allow_html=True)
+    cols = st.columns(3, gap="medium")
+    for col, k in zip(cols, HORIZON_KEYS):
+        col.markdown(result_card(bundles[k], k, probs[k]), unsafe_allow_html=True)
+
+
+def style_fig(fig, height):
+    fig.update_layout(template="plotly_white", height=height, font=dict(family="Inter, Segoe UI, sans-serif", size=12, color=INK),
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=8, r=8, t=36, b=8))
     return fig
 
 
-def impact_chart(delta: pd.Series, title: str, xtitle: str, positive_is_bad=True):
-    """Słupki: wpływ każdego wskaźnika (p.p. prawdopodobieństwa)."""
+def impact_chart(delta: pd.Series, title: str):
+    """Słupki: wpływ każdego wskaźnika (p.p.); dodatni = podnosi ryzyko."""
     s = (delta * 100).sort_values()
-    bad = s > 0 if positive_is_bad else s < 0
-    colors = [C_RED if b else C_GREEN for b in bad]
-    labels = [f"{INDICATORS[f]['short']} ({f})" for f in s.index]
-    fig = go.Figure(go.Bar(x=s.values, y=labels, orientation="h", marker_color=colors,
-                           text=[f"{v:+.1f}" for v in s.values], textposition="outside",
-                           hovertemplate="%{y}: %{x:+.2f} p.p.<extra></extra>"))
+    colors = ["#d64545" if v > 0 else "#2e9e5b" for v in s.values]
+    labels = [f"{INDICATORS[f]['short']}" for f in s.index]
+    fig = go.Figure(go.Bar(x=s.values, y=labels, orientation="h", marker_color=colors, text=[f"{v:+.1f}" for v in s.values],
+                           textposition="outside", hovertemplate="%{y}: %{x:+.2f} p.p.<extra></extra>"))
     pad = max(1.0, float(np.abs(s.values).max()) * 0.25)
-    fig.update_layout(title=title, height=380, margin=dict(l=10, r=30, t=50, b=40),
-                      xaxis=dict(title=xtitle, zeroline=True, zerolinecolor="#999",
-                                 range=[min(0, s.min()) - pad, max(0, s.max()) + pad]),
-                      yaxis=dict(automargin=True))
-    return fig
+    fig.update_layout(title=dict(text=title, font=dict(size=13)), xaxis=dict(title="wpływ na ryzyko (p.p.)", zeroline=True, zerolinecolor="#94a3b8",
+                      range=[min(0, s.min()) - pad, max(0, s.max()) + pad]), yaxis=dict(automargin=True), showlegend=False)
+    return style_fig(fig, 440)
 
-
-# ----------------------------------------------------------------------------
-# Model
-# ----------------------------------------------------------------------------
-st.title("📉 Ocena ryzyka bankructwa firmy")
-st.caption("Model ML + 10 wskaźników finansowych. Narzędzie pomocnicze – nie zastępuje analizy eksperta.")
-
-if not MODEL_PATH.exists():
-    st.error(f"Nie znaleziono pliku modelu: **{MODEL_PATH}**. Umieść `model.joblib` obok `app.py`.")
+needed = [cl.HERE / "modele" / h["file"] for h in HORIZONS.values()] + [cl.HERE / "dane" / "kalibracja.json", cl.HERE / "dane" / "referencja.json"]
+missing_files = [f for f in needed if not f.exists()]
+if missing_files:
+    st.error("Brak plików: " + ", ".join(f.name for f in missing_files) +
+             ". Modele muszą być w `modele/`, a `dane/kalibracja.json` i `dane/referencja.json` tworzy `python analiza_modeli.py`.")
     st.stop()
 try:
-    bundle = load_model(str(MODEL_PATH))
-except Exception as e:  # najczęściej: inna wersja xgboost / scikit-learn niż przy zapisie modelu
-    st.error("Nie udało się wczytać modelu. Najczęstsza przyczyna: inna wersja `xgboost` lub "
-             "`scikit-learn` niż ta, w której model zapisano.")
+    bundles = load_models()
+except Exception as e:
+    st.error("Nie udało się wczytać modeli. Najczęstsza przyczyna: inna wersja `scikit-learn` niż ta, w której modele zapisano (1.9.1).")
     st.code(f"{type(e).__name__}: {e}")
-    st.markdown("**Rozwiązanie:** wytrenuj model u siebie (kilka minut), dzięki czemu będzie zgodny z Twoimi "
-                "wersjami bibliotek:\n\n"
-                "`python train_model_10.py sciezka\\do\\5year.arff model.joblib`")
+    st.markdown("**Rozwiązanie:** `python -m pip install scikit-learn==1.9.1`.")
     st.stop()
+ref = cl.load_reference()
+typ = cl.typical_firm(ref)
 
-typ = cl.typical_firm(bundle)
-thr_model = float(bundle["threshold"]) if bundle["threshold"] else 0.20
-p_typ = float(cl.predict_proba(bundle, typ.to_frame().T)[0])
+st.markdown(
+    "<div class='site'>"
+    "<div class='nav'><div class='in'><div class='logo'>Ryzyko<span>Bankructwa</span></div>"
+    "<div class='links'><div class='on'>Ocena firmy</div></div></div></div>"
+    "<div class='hero'><div class='in'>"
+    "<div class='eyebrow'>Analiza kondycji finansowej</div>"
+    "<h1 class='ttl'>Ocena ryzyka bankructwa firmy</h1>"
+    "<p class='lead'>Wprowadź dane z bilansu i rachunku zysków i strat, a aplikacja wyliczy wskaźniki finansowe "
+    "i oszacuje ryzyko upadłości w horyzoncie 1, 2 i 3 lat.</p>"
+    "<div class='stats'>"
+    "<div class='stat'><div class='n'>3</div><div class='l'>modele predykcyjne</div></div>"
+    "<div class='stat'><div class='n'>13</div><div class='l'>wskaźników finansowych</div></div>"
+    "<div class='stat'><div class='n'>1, 2, 3 lata</div><div class='l'>horyzont oceny</div></div>"
+    "<div class='stat'><div class='n'>UCI</div><div class='l'>Polish Companies Bankruptcy</div></div>"
+    "</div></div></div></div>",
+    unsafe_allow_html=True)
 
-# ----------------------------------------------------------------------------
-# Pasek boczny
-# ----------------------------------------------------------------------------
-st.sidebar.header("⚙️ Ustawienia")
-low_default = round(thr_model, 2)
-high_default = max(0.25, round(low_default * 3, 2))
-low_thr = st.sidebar.slider("Ryzyko „podwyższone” od", 0.01, 0.9, low_default, 0.01, format="%.2f")
-high_thr = st.sidebar.slider("Ryzyko „wysokie” od", 0.05, 0.99, high_default, 0.01, format="%.2f")
-if high_thr <= low_thr:
-    st.sidebar.warning("Próg „wysokie” powinien być większy niż „podwyższone”.")
-st.sidebar.caption(f"Domyślny próg „podwyższone” = próg decyzyjny modelu ({thr_model:.1%}): powyżej niego "
-                   "model klasyfikuje firmę jako zagrożoną.")
-with st.sidebar.expander("ℹ️ O modelu"):
-    ex = bundle["extra"]
-    tm = ex.get("test_metrics", {})
-    st.write(f"**Typ:** {ex.get('model_type', type(bundle['pipeline']).__name__)}")
-    if tm:
-        st.write(f"**Test (firmy z kompletnymi danymi):** AP {tm['AP']:.2f}, ROC-AUC {tm['ROC_AUC']:.2f}, "
-                 f"czułość {tm['Recall']:.0%}, precyzja {tm['Precision']:.0%}")
-    st.caption("Dane: polskie firmy z lat 2000–2013 (UCI, `5year`), prognoza bankructwa w ciągu roku. "
-               "W zbiorze ok. 7% firm to bankruci, więc prawdopodobieństwa są zawyżone względem "
-               "całej populacji firm.")
+with st.container():
+    section("Dane finansowe", "Jedna kolumna na rok, ostatnia kolumna to rok oceniany. Zysk brutto z 3 lat liczy się sam, gdy w tabeli są 3 kolejne lata.")
+    c1, c2, c3, c4 = st.columns([1, 1, 1.5, 1])
+    last_year = c1.number_input("Ostatni rok", 2000, 2100, 2025, step=1)
+    n_years = c2.slider("Liczba lat", 1, 5, 4)
+    example = c3.selectbox("Dane startowe", EXAMPLE_KINDS, index=0)
+    unit = c4.selectbox("Jednostka kwot", list(UNIT_FACTORS), index=0)
 
-tab_data, tab_forecast, tab_manual, tab_test, tab_help = st.tabs(
-    ["1️⃣ Dane i wynik", "2️⃣ Ścieżka i prognoza", "3️⃣ Wskaźniki ręcznie", "🧪 Test na danych", "📖 Opis wskaźników"])
-
-# ----------------------------------------------------------------------------
-# TAB 1: dane -> wskaźniki -> prawdopodobieństwo
-# ----------------------------------------------------------------------------
-with tab_data:
-    st.subheader("Dane finansowe firmy")
-    st.write("Wpisz dane z bilansu i rachunku zysków i strat – jedna kolumna na rok, **ostatnia kolumna = rok oceniany**. "
-             "Wszystkie kwoty w tej samej jednostce (np. tys. zł). Starsze lata służą do pokazania trendu.")
-
-    c1, c2, c3 = st.columns([1, 1, 1.4])
-    last_year = c1.number_input("Ostatni rok sprawozdawczy", 2000, 2100, 2025, step=1)
-    n_years = c2.slider("Liczba lat danych", 1, 5, 4)
-    example = c3.selectbox("Dane startowe", EXAMPLE_KINDS, index=0,
-                           help="Wybierz przykład albo „Puste” i wpisz własne dane.")
-
-    df_default = cl.example_data(example, n_years, int(last_year))
-    df_show = df_default.copy()
+    df_show = cl.example_data(example, n_years, int(last_year))
     df_show.index = [RAW_LABELS[k] for k in df_show.index]
-    edited = st.data_editor(df_show, key=f"editor_{example}_{n_years}_{last_year}", width="stretch", height=640)
+    edited = st.data_editor(df_show, key=f"editor_{example}_{n_years}_{last_year}", width="stretch", height=35 * 18 + 6)
     raw = edited.copy()
     raw.index = RAW_KEYS
 
-    with st.expander("Skąd wziąć te dane?"):
-        st.dataframe(pd.DataFrame(RAW, columns=["klucz", "Pozycja", "Gdzie szukać"]).drop(columns="klucz"),
-                     width="stretch", hide_index=True)
-
-    ind_df = cl.indicators_table(raw)
-    probs = cl.predict_rows(bundle, ind_df)
-
-    st.markdown("---")
+    ind_df = cl.indicators_table(raw, unit)
+    probs_df = cl.predict_all(bundles, ind_df)
     last = ind_df.index[-1]
+    last_col = str(last)
     row = ind_df.loc[last]
-    missing = [f"{f} ({INDICATORS[f]['name']})" for f in FEATURES if pd.isna(row[f])]
-    p_last = None
-    st.subheader(f"Wynik dla roku {last}")
+
+    section(f"Ocena dla roku {last}")
+    for level, msg in cl.check_raw({k: (float(raw.loc[k, last_col]) if pd.notna(raw.loc[k, last_col]) else np.nan) for k in RAW_KEYS}):
+        (st.error if level == "error" else st.warning)(msg)
+    odd = cl.out_of_range(ref, row)
+    if odd:
+        st.warning("Nietypowe wartości wskaźników (poza 1.–99. percentylem danych): " + ", ".join(f"{f} = {row[f]:.3g}" for f in odd) +
+                   ". Wynik jest mniej wiarygodny.")
+    missing = [f for f in FEATURES if pd.isna(row[f])]
     if len(missing) > MAX_MISSING:
-        st.error("Za mało danych: nie da się obliczyć wskaźników " + ", ".join(missing) +
-                 f". Model akceptuje brak co najwyżej {MAX_MISSING} wskaźników.")
+        st.error("Za mało danych do oceny. Nie da się obliczyć: " + ", ".join(f"{INDICATORS[f]['short']}" for f in missing) +
+                 f". Dopuszczalny brak to najwyżej {MAX_MISSING} z 13 wskaźników.")
     else:
-        if missing:
-            st.warning("Nie da się obliczyć: " + ", ".join(missing) +
-                       " (brak danych lub dzielenie przez 0). Model użył dla nich wartości typowej, "
-                       "więc wynik jest mniej pewny.")
-        p_last = float(probs[last])
-        label, color = cl.risk_label(p_last, low_thr, high_thr)
-        g1, g2 = st.columns([1, 1])
-        g1.plotly_chart(gauge(p_last, low_thr, high_thr), width="stretch")
-        g2.markdown(f"### Ryzyko: <span style='color:{color}'>{label}</span>", unsafe_allow_html=True)
-        m1, m2 = g2.columns(2)
-        m1.metric("Prawdopodobieństwo bankructwa", pct(p_last))
-        m2.metric("Typowa firma ze zbioru", pct(p_typ), delta=f"×{p_last / p_typ:.1f}" if p_typ > 0 else None,
-                  delta_color="off")
-        prev_ok = probs.iloc[:-1].dropna()
-        if len(prev_ok):
-            d = p_last - prev_ok.iloc[-1]
-            g2.metric(f"Zmiana względem {prev_ok.index[-1]}", f"{d * 100:+.1f} p.p.", delta=f"{d * 100:+.1f}",
-                      delta_color="inverse")
-        g2.write("**Decyzja modelu:** " + ("⚠️ firma zagrożona" if p_last >= thr_model else "✅ firma niezagrożona")
-                 + f" (próg decyzyjny {thr_model:.1%}).")
+        other_missing = [f for f in missing if f != "X24"]
+        if other_missing:
+            st.warning("Nie da się obliczyć: " + ", ".join(INDICATORS[f]["short"] for f in other_missing) + ". Wynik jest mniej pewny.")
+        if "X24" in missing and not pd.isna(row.drop("X24")).any():
+            n24 = bundles["5year"]["info"]["missing"]["X24"]
+            st.info(f"Brak zysku z 3 lat (X24). W danych (baza 1-roczna) wśród {n24['n_missing']} firm bez X24 było {n24['bankrupt_among_missing']} bankrutów, "
+                    "więc **wynik może być zaniżony**. Dodaj lata do tabeli albo wpisz sumę w ostatnim wierszu.")
+        p_last = {k: float(probs_df.loc[last, k]) for k in HORIZON_KEYS}
+        render_result(bundles, p_last)
+        st.markdown("<div style='height:.5rem'></div>", unsafe_allow_html=True)
+        st.caption("Każdy horyzont to osobny model (uczony na osobnej bazie firm), więc wyniki dla 1, 2 i 3 lat nie muszą rosnąć. "
+                   "Pod paskiem: progi stref danego modelu. Prawdopodobieństwa dotyczą próby uczącej, w której bankruci stanowili od 4,7% do 7,0% firm; nie muszą odpowiadać udziałowi bankructw w populacji.")
 
-        imp, _ = cl.swap_impacts(bundle, row, typ)
-        st.plotly_chart(
-            impact_chart(-imp, "Co podnosi, a co obniża ryzyko tej firmy (względem firmy typowej)",
-                         "wpływ na prawdopodobieństwo (p.p.)  →  czerwone: podnosi, zielone: obniża"),
-            width="stretch")
-        st.caption("Dla każdego wskaźnika sprawdzam, o ile zmieniłoby się ryzyko, gdyby miał wartość typową "
-                   "(mediana ze zbioru treningowego), a reszta zostałaby bez zmian. To analiza „po jednym” – "
-                   "wpływy mogą się nie sumować, bo model uwzględnia interakcje.")
+        section("Dlaczego taki wynik?")
+        hsel = st.radio("Horyzont", HORIZON_KEYS, horizontal=True, format_func=lambda k: H_NAME[k], key="why_h", label_visibility="collapsed")
+        drv = cl.drivers_table(bundles[hsel], row, ref)
+        up, down = drv[drv.wplyw_pp > 0.05].head(3), drv[drv.wplyw_pp < -0.05].tail(3).iloc[::-1]
 
-    st.markdown("#### Obliczone wskaźniki")
-    show = ind_df.T.copy()
-    show.columns = [str(c) for c in show.columns]
-    show.insert(0, "Wskaźnik", [INDICATORS[f]["name"] for f in show.index])
-    show["Typowa firma"] = [typ[f] for f in show.index]
-    st.dataframe(show.round(3), width="stretch")
+        def drv_html(df, empty):
+            if df.empty:
+                return f"<div class='drv m'>{empty}</div>"
+            return "".join(f"<div class='drv'><span class='d' style='color:{'#d64545' if r.wplyw_pp > 0 else '#2e9e5b'}'>{r.wplyw_pp:+.1f} p.p.</span>"
+                           f"<span class='n'>{r.nazwa}</span><br><span class='m'>Twoja firma: {r.wartosc:.3g} · zdrowe firmy: {r.mediana_zdrowych:.3g} · bankruci: {r.mediana_bankrutow:.3g}</span></div>"
+                           for r in df.itertuples())
+        d1, d2 = st.columns(2, gap="large")
+        d1.markdown("<div class='sub' style='margin:0'>Najmocniej podnoszą ryzyko</div>" + drv_html(up, "Nic nie podnosi ryzyka względem firmy typowej."), unsafe_allow_html=True)
+        d2.markdown("<div class='sub' style='margin:0'>Najmocniej obniżają ryzyko</div>" + drv_html(down, "Nic nie obniża ryzyka względem firmy typowej."), unsafe_allow_html=True)
+        st.markdown("<div style='height:.7rem'></div>", unsafe_allow_html=True)
+        with st.expander("Wpływ wszystkich wskaźników"):
+            st.plotly_chart(impact_chart(drv.set_index("wskaznik")["wplyw_pp"] / 100, f"Zmiana ryzyka, gdyby wskaźnik miał wartość typową (horyzont {H_NAME[hsel]})"),
+                            width="stretch", config={"displayModeBar": False})
+            st.caption("Analiza „po jednym wskaźniku” – wpływy mogą się nie sumować. Opisuje, co widzi model, a nie przyczynowość.")
 
-# ----------------------------------------------------------------------------
-# TAB 2: ścieżka i prognoza
-# ----------------------------------------------------------------------------
-with tab_forecast:
-    st.subheader("Ścieżka ryzyka w czasie")
-    st.write("Pokazuję, jak ryzyko zmieniało się w latach, które wpisałeś, i jak będzie się zmieniać, "
-             "jeśli firma pójdzie jedną z trzech ścieżek: **nic się nie zmienia**, **trend stopniowo wygasa** "
-             "albo **trend trwa bez zmian**.")
+        with st.expander("Co mogłoby poprawić wynik? (scenariusz „co jeśli”)"):
+            st.caption(f"Zmień dane roku {last} (kwoty w jednostce: {unit}).")
+            s1, s2, s3, s4 = st.columns(4)
+            stp = UNIT_STEP[unit]
+            w_cap = s1.number_input("Dokapitalizowanie", 0.0, value=0.0, step=stp, help="Wkład właścicieli: rośnie gotówka i aktywa.")
+            w_pay = s2.number_input("Spłata zob. krótkoterm.", 0.0, value=0.0, step=stp, help="Z gotówki: maleją gotówka, aktywa i zobowiązania.")
+            w_ref = s3.number_input("Refinansowanie na długoterm.", 0.0, value=0.0, step=stp, help="Część zobowiązań krótkoterminowych staje się długoterminowa.")
+            w_cost = s4.slider("Cięcie kosztów oper. (%)", 0, 30, 0, help="Przychody bez zmian; zysk rośnie o oszczędność (po CIT 19%).")
+            if any([w_cap, w_pay, w_ref, w_cost]):
+                ind2 = cl.indicators_table(cl.apply_scenario(raw, last_col, w_cap, w_pay, w_ref, w_cost), unit)
+                p2 = {k: float(cl.predict_proba(bundles[k], ind2.loc[[last]])[0]) for k in HORIZON_KEYS}
+                cc = st.columns(3)
+                for col, k in zip(cc, HORIZON_KEYS):
+                    col.metric(f"Horyzont {H_NAME[k]}", f"{fmt_p(p2[k])} · {cl.risk_label(p2[k], bundles[k])[0].lower()}",
+                               delta=f"{(p2[k] - p_last[k]) * 100:+.1f} p.p.", delta_color="inverse")
+                st.caption("Uproszczona symulacja działania modelu (jeden rok, CIT 19%), a nie rekomendacja finansowa.")
 
-    hist_ind = ind_df[ind_df.isna().sum(axis=1) <= MAX_MISSING]
-    if len(hist_ind) < 2:
-        st.info("Do prognozy potrzebne są dane z co najmniej 2 lat z możliwie kompletnymi wskaźnikami "
-                "(zakładka 1).")
-    else:
-        f1, f2 = st.columns(2)
-        n_ahead = f1.slider("Horyzont prognozy (lata)", 1, 5, 3)
-        damping = f2.slider("Wygaszanie trendu w scenariuszu środkowym", 0.3, 1.0, 0.8, 0.05,
-                            help="1 = trend bez zmian, im mniej, tym szybciej trend wygasa.")
-        scen = {"Bez zmian": (0.0, C_NOCHANGE), "Trend wygaszony": (damping, C_DAMPED),
-                "Trend utrzymany": (1.0, C_TREND)}
-        fut_ind = {n: cl.forecast_indicators(hist_ind, n_ahead, d) for n, (d, _) in scen.items()}
-        fut_p = {n: cl.predict_rows(bundle, f) for n, f in fut_ind.items()}
-        hist_p = probs.loc[hist_ind.index]
-        last_y, last_p = int(hist_p.index[-1]), float(hist_p.iloc[-1])
-        fut_years = list(fut_p["Bez zmian"].index)
-
-        # --- podsumowanie scenariuszy
-        cols = st.columns(len(scen))
-        for col, (n, _) in zip(cols, scen.items()):
-            end = fut_p[n].iloc[-1]
-            col.metric(f"{n} → {fut_years[-1]}", pct(end),
-                       delta=None if pd.isna(end) else f"{(end - last_p) * 100:+.1f} p.p.", delta_color="inverse")
-
-        # --- wykres 1: ścieżka prawdopodobieństwa
-        all_vals = [hist_p.max()] + [s.max() for s in fut_p.values()]
-        ymax = min(100.0, max(10.0, 125 * max(np.nanmax(all_vals), low_thr * 0.9)))
-        fig = go.Figure()
-        for a, b, color in [(0, low_thr, C_GREEN), (low_thr, high_thr, "#e0a526"), (high_thr, 1, C_RED)]:
-            if a * 100 < ymax:
-                fig.add_hrect(y0=a * 100, y1=min(b * 100, ymax), fillcolor=color, opacity=0.07,
-                              line_width=0, layer="below")
-        for a, b, txt, color in [(0, low_thr, "niskie ryzyko", C_GREEN),
-                                 (low_thr, high_thr, "podwyższone", "#b9851a"), (high_thr, 1, "wysokie", C_RED)]:
-            if a * 100 < ymax:
-                fig.add_annotation(xref="paper", x=0.995, xanchor="right", y=(a * 100 + min(b * 100, ymax)) / 2,
-                                   text=txt, showarrow=False, font=dict(size=11, color=color))
-        xs_f = [last_y] + fut_years
-        up = [last_p * 100] + list(np.nanmax([fut_p[n].values for n in scen], axis=0) * 100)
-        lo = [last_p * 100] + list(np.nanmin([fut_p[n].values for n in scen], axis=0) * 100)
-        fig.add_trace(go.Scatter(x=xs_f, y=up, mode="lines", line=dict(width=0), showlegend=False,
-                                 hoverinfo="skip"))
-        fig.add_trace(go.Scatter(x=xs_f, y=lo, mode="lines", line=dict(width=0), fill="tonexty",
-                                 fillcolor="rgba(47,128,237,0.12)", name="Zakres scenariuszy", hoverinfo="skip"))
-        for n, (_, color) in scen.items():
-            ys = [last_p * 100] + list(fut_p[n].values * 100)
-            fig.add_trace(go.Scatter(x=xs_f, y=ys, mode="lines+markers", name=n,
-                                     line=dict(color=color, width=2.5, dash="dash"), marker=dict(size=7),
-                                     hovertemplate=f"{n}: " + "%{y:.1f}%<extra>%{x}</extra>"))
-        fig.add_trace(go.Scatter(x=list(hist_p.index), y=list(hist_p.values * 100), mode="lines+markers+text",
-                                 name="Historia", line=dict(color=C_HIST, width=4), marker=dict(size=9),
-                                 text=[f"{v * 100:.1f}%" for v in hist_p.values], textposition="top center",
-                                 hovertemplate="Historia: %{y:.1f}%<extra>%{x}</extra>"))
-        fig.add_vline(x=last_y, line_dash="dot", line_color="#999")
-        for n in ("Trend wygaszony", "Trend utrzymany"):      # kiedy ryzyko przekroczy próg?
-            s = fut_p[n]
-            hit = s[s >= low_thr]
-            if len(hit) and last_p < low_thr:
-                yr = int(hit.index[0])
-                fig.add_annotation(x=yr, y=float(hit.iloc[0]) * 100, text=f"{n}:<br>próg ryzyka w {yr}",
-                                   showarrow=True, arrowhead=2, ay=-45, font=dict(size=10, color="#333"),
-                                   bgcolor="rgba(255,255,255,0.85)", bordercolor="#bbb")
-        fig.update_layout(height=470, margin=dict(l=10, r=10, t=30, b=10),
-                          xaxis=dict(title="Rok", dtick=1, range=[hist_p.index[0] - 0.4, fut_years[-1] + 0.4]),
-                          yaxis=dict(title="Prawdopodobieństwo bankructwa (%)", range=[0, ymax]),
-                          legend=dict(orientation="h", y=-0.2))
-        st.plotly_chart(fig, width="stretch")
-
-        # --- wykres 2: ścieżki wskaźników
-        st.markdown("#### Jak zmieniają się poszczególne wskaźniki")
-        fig2 = make_subplots(rows=2, cols=5, subplot_titles=[INDICATORS[f]["short"] for f in FEATURES],
-                             vertical_spacing=0.2, horizontal_spacing=0.05)
-        mid = fut_ind["Trend wygaszony"]
-        all_years = list(hist_ind.index) + list(mid.index)
-        for i, f in enumerate(FEATURES):
-            r, c = i // 5 + 1, i % 5 + 1
-            fig2.add_trace(go.Scatter(x=all_years, y=[typ[f]] * len(all_years), mode="lines",
-                                      line=dict(color="#aaa", width=1.2, dash="dot"), hoverinfo="skip"), r, c)
-            fig2.add_trace(go.Scatter(x=list(hist_ind.index), y=list(hist_ind[f]), mode="lines+markers",
-                                      line=dict(color=C_HIST, width=2.5), marker=dict(size=6),
-                                      hovertemplate="%{y:.3f}<extra>%{x}</extra>"), r, c)
-            fig2.add_trace(go.Scatter(x=[last_y] + list(mid.index), y=[hist_ind[f].iloc[-1]] + list(mid[f]),
-                                      mode="lines+markers", line=dict(color=C_DAMPED, width=2, dash="dash"),
-                                      marker=dict(size=5), hovertemplate="%{y:.3f}<extra>%{x}</extra>"), r, c)
-        fig2.update_xaxes(dtick=1, tickformat="d", tickfont=dict(size=9))
-        fig2.update_yaxes(tickfont=dict(size=9))
-        fig2.update_annotations(font_size=11)
-        fig2.update_layout(height=520, showlegend=False, margin=dict(l=10, r=10, t=40, b=10))
-        st.plotly_chart(fig2, width="stretch")
-        st.caption("Linia ciągła – historia, przerywana – prognoza (scenariusz „Trend wygaszony”), "
-                   "kropkowana szara – wartość typowa dla firm w zbiorze treningowym.")
-
-        # --- wykres 3: co napędza zmianę
-        base_row = hist_ind.iloc[-1]
-        end_row = mid.iloc[-1]
-        imp2, p0 = cl.swap_impacts(bundle, base_row, end_row)
-        p_end = fut_p["Trend wygaszony"].iloc[-1]
-        st.plotly_chart(
-            impact_chart(imp2, f"Co zmienia ryzyko między {last_y} a {fut_years[-1]} "
-                               f"(scenariusz „Trend wygaszony”: {pct(p0)} → {pct(p_end)})",
-                         "zmiana prawdopodobieństwa (p.p.), gdy zmienia się tylko ten wskaźnik"),
-            width="stretch")
-
-        # --- tabela
-        tab = pd.DataFrame({"Historia": hist_p}).reindex(list(hist_p.index) + fut_years)
-        for n in scen:
-            tab[n] = fut_p[n]
-        st.dataframe(tab.style.format("{:.1%}", na_rep="–"), width="stretch")
-        st.caption("⚠️ To ekstrapolacja trendu z kilku lat, a nie prognoza ekonomiczna – im mniej lat danych, "
-                   "tym mniej wiarygodna. Służy do pokazania kierunku, w którym zmierza firma.")
-
-# ----------------------------------------------------------------------------
-# TAB 3: ręczne wpisanie wskaźników
-# ----------------------------------------------------------------------------
-with tab_manual:
-    st.subheader("Mam już gotowe wskaźniki")
-    st.write("Wpisz wartości wskaźników bezpośrednio. Domyślnie ustawiona jest firma typowa "
-             "(mediany ze zbioru treningowego).")
-    vals = {}
-    cols = st.columns(2)
-    for i, f in enumerate(FEATURES):
-        meta = INDICATORS[f]
-        with cols[i % 2]:
-            vals[f] = st.number_input(f"{f} – {meta['name']}", value=float(round(typ[f], 4)), format="%.4f",
-                                      step=0.01, help=f"{meta['formula']}\n\n{meta['info']}", key=f"manual_{f}")
-    pm = float(cl.predict_proba(bundle, pd.DataFrame([vals]))[0])
-    label, color = cl.risk_label(pm, low_thr, high_thr)
-    mm1, mm2 = st.columns([1, 1])
-    mm1.plotly_chart(gauge(pm, low_thr, high_thr), width="stretch")
-    mm2.markdown(f"### Ryzyko: <span style='color:{color}'>{label}</span> ({pct(pm)})", unsafe_allow_html=True)
-    mm2.write("**Decyzja modelu:** " + ("⚠️ firma zagrożona" if pm >= thr_model else "✅ firma niezagrożona"))
-    imp_m, _ = cl.swap_impacts(bundle, pd.Series(vals), typ)
-    st.plotly_chart(impact_chart(-imp_m, "Co podnosi, a co obniża ryzyko (względem firmy typowej)",
-                                 "wpływ na prawdopodobieństwo (p.p.)"), width="stretch")
-
-# ----------------------------------------------------------------------------
-# TAB 4: test na danych z etykietami
-# ----------------------------------------------------------------------------
-with tab_test:
-    st.subheader("Test modelu na prawdziwych firmach")
-    st.write("Tu sprawdzisz, czy model zwraca to, co powinien: bierzemy firmy ze zbioru, dla których **znamy "
-             "prawdziwy wynik** (czy zbankrutowały), i porównujemy z prognozą modelu.")
-    if not TEST_CSV.exists():
-        st.info("Brak pliku `dane_testowe.csv` obok `app.py` – ta zakładka go potrzebuje.")
-    else:
-        df_all = load_scored(str(TEST_CSV), str(MODEL_PATH))
-        choice = st.radio("Zbiór", ["Testowy (model go nie widział)",
-                                    "Treningowy (model się na nim uczył – wyniki zawyżone)"], horizontal=True)
-        is_test = choice.startswith("Testowy")
-        df = df_all[df_all["zbior"] == ("test" if is_test else "trening")].reset_index(drop=True)
-        if not is_test:
-            st.warning("Na zbiorze treningowym model „zna odpowiedzi”, więc wyniki są nierealnie dobre. "
-                       "Rzetelną ocenę daje tylko zbiór testowy.")
-        ev = cl.evaluate(df["class"], df["p"], thr_model)
-
-        k = st.columns(6)
-        k[0].metric("Firm", f"{ev['n']}")
-        k[1].metric("Bankrutów", f"{ev['n_pos']}")
-        k[2].metric("ROC-AUC", f"{ev['ROC_AUC']:.3f}")
-        k[3].metric("Average Precision", f"{ev['AP']:.3f}")
-        k[4].metric("Czułość", pct(ev["recall"], 0))
-        k[5].metric("Precyzja", pct(ev["precision"], 0))
-        st.write(f"Przy progu decyzyjnym {thr_model:.1%} model wykrył **{ev['TP']} z {ev['n_pos']}** bankructw, "
-                 f"przeoczył {ev['FN']} i wywołał {ev['FP']} fałszywych alarmów "
-                 f"(na {ev['n'] - ev['n_pos']} firm niezagrożonych).")
-
-        t1, t2 = st.columns(2)
-        cal = cl.calibration_table(df["class"], df["p"])
-        figc = go.Figure()
-        figc.add_trace(go.Bar(x=cal["label"], y=cal["pred"] * 100, name="Prognoza modelu (średnia)",
-                              marker_color=C_DAMPED))
-        figc.add_trace(go.Bar(x=cal["label"], y=cal["obs"] * 100, name="Rzeczywisty odsetek bankructw",
-                              marker_color=C_RED, text=[f"{a}/{b}" for a, b in zip(cal["n_pos"], cal["n"])],
-                              textposition="outside"))
-        figc.update_layout(barmode="group", height=380, title="Czy prawdopodobieństwa się zgadzają?",
-                           xaxis_title="Przedział prognozy (liczba bankrutów/firm w przedziale)",
-                           yaxis_title="%", legend=dict(orientation="h", y=-0.35), margin=dict(l=10, r=10, t=50, b=10))
-        t1.plotly_chart(figc, width="stretch")
-
-        grid = np.unique(np.concatenate([np.linspace(0.005, 0.1, 40), np.linspace(0.1, 0.9, 30)]))
-        tc = cl.threshold_curve(df["class"], df["p"], grid)
-        figt = go.Figure()
-        for col, name, color in [("recall", "Czułość (wykryte bankructwa)", C_GREEN),
-                                 ("precision", "Precyzja (trafność alarmów)", C_DAMPED),
-                                 ("false_alarm", "Fałszywe alarmy (% firm zdrowych)", C_RED)]:
-            figt.add_trace(go.Scatter(x=tc["threshold"] * 100, y=tc[col] * 100, mode="lines", name=name,
-                                      line=dict(color=color, width=2.5)))
-        figt.add_vline(x=thr_model * 100, line_dash="dot", line_color="#555",
-                       annotation_text="próg modelu", annotation_position="top")
-        figt.update_layout(height=380, title="Jak próg wpływa na wykrywalność", xaxis_title="Próg decyzyjny (%)",
-                           xaxis_type="log", yaxis_title="%", legend=dict(orientation="h", y=-0.35),
-                           margin=dict(l=10, r=10, t=50, b=10))
-        t2.plotly_chart(figt, width="stretch")
-        st.caption("Przedziały z niewielką liczbą bankrutów (liczby nad słupkami) są obarczone dużym szumem "
-                   "– zbiór testowy ma tylko kilkadziesiąt bankructw.")
-
-        # --- pojedyncza firma
-        st.markdown("---")
-        st.markdown("#### Sprawdź pojedynczą firmę")
-        fc1, fc2 = st.columns([1.3, 1])
-        filt = fc1.radio("Pokaż firmy", ["Wszystkie", "Tylko bankruci", "Tylko niezagrożone"], horizontal=True)
-        sort_risk = fc2.checkbox("Sortuj wg prognozy (od najwyższego ryzyka)", value=True)
-        sub = df if filt == "Wszystkie" else df[df["class"] == (1 if filt == "Tylko bankruci" else 0)]
-        sub = (sub.sort_values("p", ascending=False) if sort_risk else sub).reset_index(drop=True)
-
-        if "firm_idx" not in st.session_state:
-            st.session_state["firm_idx"] = 1
-        st.session_state["firm_idx"] = int(min(max(1, st.session_state["firm_idx"]), len(sub)))
-
-        def _random_firm():
-            st.session_state["firm_idx"] = int(np.random.randint(1, len(sub) + 1))
-
-        n1, n2 = st.columns([1, 1])
-        idx = n1.number_input(f"Numer firmy (1–{len(sub)})", 1, len(sub), key="firm_idx")
-        n2.write("")
-        n2.button("🎲 Losowa firma", on_click=_random_firm)
-
-        firm = sub.iloc[int(idx) - 1]
-        p_f = float(firm["p"])
-        truth = int(firm["class"])
-        label, color = cl.risk_label(p_f, low_thr, high_thr)
-        flagged = p_f >= thr_model
-        if truth == 1 and flagged:
-            verdict = "✅ Zgodne – bankrut został wykryty."
-        elif truth == 0 and not flagged:
-            verdict = "✅ Zgodne – firma niezagrożona i tak oceniona."
-        elif truth == 0:
-            verdict = "❌ Fałszywy alarm – firma nie zbankrutowała, a model ją oznaczył."
-        else:
-            verdict = "❌ Przeoczone bankructwo – model nie oznaczył firmy, a ta zbankrutowała."
-
-        r1, r2 = st.columns([1, 1])
-        r1.plotly_chart(gauge(p_f, low_thr, high_thr), width="stretch")
-        r2.markdown(f"### Prognoza: <span style='color:{color}'>{label}</span> ({pct(p_f)})", unsafe_allow_html=True)
-        r2.write(f"**Rzeczywiście:** {'🔴 zbankrutowała' if truth else '🟢 nie zbankrutowała'}")
-        r2.write(f"**Decyzja modelu:** {'⚠️ zagrożona' if flagged else '✅ niezagrożona'}")
-        r2.write(verdict)
-        tbl = pd.DataFrame({"Wskaźnik": [INDICATORS[f]["name"] for f in FEATURES],
-                            "Wartość": [firm[f] for f in FEATURES], "Typowa firma": [typ[f] for f in FEATURES]},
-                           index=FEATURES)
-        st.dataframe(tbl.round(3), width="stretch")
-
-        with st.expander("🔧 Zmień wskaźniki tej firmy i zobacz, jak zmieni się ryzyko"):
-            wv = {}
-            wcols = st.columns(2)
-            for i, f in enumerate(FEATURES):
-                wv[f] = wcols[i % 2].number_input(f"{f} – {INDICATORS[f]['short']}", value=float(round(firm[f], 4)),
-                                                  format="%.4f", step=0.01,
-                                                  key=f"wi_{'t' if is_test else 'tr'}_{int(firm['id'])}_{f}")
-            p_new = float(cl.predict_proba(bundle, pd.DataFrame([wv]))[0])
-            st.metric("Nowe prawdopodobieństwo", pct(p_new), delta=f"{(p_new - p_f) * 100:+.1f} p.p.",
-                      delta_color="inverse")
-
-# ----------------------------------------------------------------------------
-# TAB 5: opis wskaźników
-# ----------------------------------------------------------------------------
-with tab_help:
-    st.subheader("Co oznaczają wskaźniki?")
-    for f in FEATURES:
-        m = INDICATORS[f]
-        with st.expander(f"{f} – {m['name']}   (typowo: {typ[f]:.3g})"):
-            st.markdown(f"**Wzór:** {m['formula']}")
-            st.write(m["info"])
+        with st.expander("Wskaźniki i ryzyko w poszczególnych latach"):
+            t1 = ind_df.T.copy()
+            t1.columns = [str(c) for c in t1.columns]
+            t1.insert(0, "Wskaźnik", [INDICATORS[f]["name"] for f in t1.index])
+            st.dataframe(t1.round(3), width="stretch")
+            shown = probs_df.copy()
+            shown.columns = [f"Ryzyko, {H_NAME[c]}" for c in shown.columns]
+            st.dataframe(shown.style.format(lambda v: fmt_p(v) if pd.notna(v) else "–"), width="stretch")
+            ren = {c: f"ryzyko_{HORIZONS[c]['years']}" for c in probs_df.columns}
+            st.download_button("Pobierz CSV", pd.concat([ind_df.round(4), probs_df.rename(columns=ren).round(4)], axis=1).to_csv(index_label="rok").encode("utf-8-sig"),
+                               file_name="wyniki_ryzyko_bankructwa.csv", mime="text/csv")
